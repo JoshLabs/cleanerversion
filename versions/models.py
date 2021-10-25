@@ -26,7 +26,6 @@ from django.db.models.query import QuerySet, ModelIterable
 from django.db.models.sql.datastructures import Join
 from django.db.models.sql.query import Query
 from django.db.models.sql.where import WhereNode
-from django.utils import six
 from django.utils.timezone import utc
 
 from versions.exceptions import DeletionOfNonCurrentVersionError
@@ -888,7 +887,7 @@ class Versionable(models.Model):
         if versions_settings.VERSIONS_USE_UUIDFIELD:
             return uuid_value
         else:
-            return six.u(str(uuid_value))
+            return str(uuid_value)
 
     def _clone_at(self, timestamp):
         """

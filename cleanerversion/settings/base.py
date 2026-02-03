@@ -8,11 +8,8 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/dev/ref/settings/
 """
 
-from __future__ import absolute_import
-
 import os
 
-from django import VERSION
 from django.utils.crypto import get_random_string
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)) + '/..')
@@ -68,7 +65,7 @@ DATABASES = {
 }
 
 # Application definition
-INSTALLED_APPS = (
+INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -77,27 +74,26 @@ INSTALLED_APPS = (
     'django.contrib.staticfiles',
     'versions',
     'versions_tests.apps.VersionsTestsConfig',
-)
+]
 
-MIDDLEWARE = (
+MIDDLEWARE = [
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-)
+]
 
 # Internationalization
 # https://docs.djangoproject.com/en/dev/topics/i18n/
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'UTC'
 USE_I18N = True
-USE_L10N = True
 USE_TZ = True
 
 ROOT_URLCONF = 'cleanerversion.urls'
 
 STATIC_URL = '/static/'
 
-VERSIONS_USE_UUIDFIELD = VERSION[:3] >= (1, 8, 3)
+VERSIONS_USE_UUIDFIELD = True

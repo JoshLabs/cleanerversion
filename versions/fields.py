@@ -1,10 +1,8 @@
 from django.db.models.deletion import DO_NOTHING
-from django.db.models.fields.related import ForeignKey, ManyToManyField, \
-    resolve_relation, lazy_related_operation
+from django.db.models.fields.related import ForeignKey, ManyToManyField
 from django.db.models.query_utils import Q
 from django.db.models.sql.datastructures import Join
 from django.db.models.sql.where import ExtraWhere, WhereNode
-from django.db.models.utils import make_model_tuple
 
 from versions.descriptors import (VersionedForwardManyToOneDescriptor,
                                   VersionedReverseManyToOneDescriptor,
@@ -43,7 +41,7 @@ class VersionedForeignKey(ForeignKey):
             setattr(cls, accessor_name,
                     VersionedReverseManyToOneDescriptor(related))
 
-    def get_extra_restriction(self, where_class, alias, remote_alias):
+    def get_extra_restriction(self, alias, remote_alias):
         """
         Overrides ForeignObject's get_extra_restriction function that returns
         an SQL statement which is appended to a JOIN's conditional filtering
@@ -57,10 +55,10 @@ class VersionedForeignKey(ForeignKey):
                                 OR {alias}.version_end_date is NULL )'''
         current_sql = '''{alias}.version_end_date is NULL'''
         # How 'bout creating an ExtraWhere here, without params
-        return where_class([VersionedExtraWhere(historic_sql=historic_sql,
+        return VersionedExtraWhere(historic_sql=historic_sql,
                                                 current_sql=current_sql,
                                                 alias=alias,
-                                                remote_alias=remote_alias)])
+                                                remote_alias=remote_alias)
     #
     # def get_joining_columns(self, reverse_join=False):
     #     """
@@ -196,13 +194,16 @@ class VersionedManyToManyField(ManyToManyField):
             through._meta.managed = model._meta.managed or \
                                     related._meta.managed
 
-        to_model = resolve_relation(cls, field.remote_field.model)
+        # In Django 5.x, we resolve the model directly
+        to_model = field.remote_field.model
+        if isinstance(to_model, str):
+            # If it's a string, get the model from the app registry
+            to_model = cls._meta.apps.get_model(to_model)
 
         name = '%s_%s' % (cls._meta.object_name, field_name)
-        lazy_related_operation(set_managed, cls, to_model, name)
-
-        # Force 'to' to be a string (and leave the hard work to Django)
-        to = make_model_tuple(to_model)[1]
+        
+        # Get model name for the 'to' side
+        to = to_model._meta.model_name
         from_ = cls._meta.model_name
         if to == from_:
             from_ = 'from_%s' % from_

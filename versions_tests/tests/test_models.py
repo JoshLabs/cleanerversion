@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from __future__ import unicode_literals
-
 import datetime
 import itertools
 import re
@@ -28,7 +26,6 @@ from django.db import connection, IntegrityError, transaction
 from django.db.models import Q, Count, Prefetch, Sum
 from django.db.models.deletion import ProtectedError
 from django.test import TestCase
-from django.utils.timezone import utc
 
 from versions.exceptions import DeletionOfNonCurrentVersionError
 from versions.models import get_utc_now, ForeignKeyRequiresValueError, \
@@ -760,7 +757,7 @@ class OneToManyTest(TestCase):
         team = Team.objects.as_of(t1).first()
         self.assertEqual(2, team.player_set.count())
         for player in team.player_set.all():
-            self.assertNotEqual(u'p1.v2', str(player.name))
+            self.assertNotEqual('p1.v2', str(player.name))
 
         # at t2 there must be a 2 players and on of them is named 'p1.v2'
         team = Team.objects.as_of(t2).first()

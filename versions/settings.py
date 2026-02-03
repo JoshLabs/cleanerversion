@@ -1,6 +1,5 @@
 import importlib
 
-from django import VERSION
 from django.conf import settings as django_settings
 
 _cache = {}
@@ -18,7 +17,7 @@ class VersionsSettings(object):
 
     defaults = {
         'VERSIONED_DELETE_COLLECTOR': 'versions.deletion.VersionedCollector',
-        'VERSIONS_USE_UUIDFIELD': VERSION[:3] >= (1, 8, 3),
+        'VERSIONS_USE_UUIDFIELD': True,  # Django 5.2 always supports UUIDField
     }
 
     def __getattr__(self, name):

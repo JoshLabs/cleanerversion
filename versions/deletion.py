@@ -1,3 +1,5 @@
+from collections import Counter
+from django.db.models import query_utils
 from django.db.models.deletion import (
     attrgetter, signals, sql, transaction,
     CASCADE,
@@ -44,6 +46,9 @@ class VersionedCollector(Collector):
         # don't support transactions or cannot defer constraint checks until
         # the end of a transaction.
         self.sort()
+        
+        # number of objects deleted for each model label
+        deleted_counter = Counter()
 
         with transaction.atomic(using=self.using, savepoint=False):
             # send pre_delete signals, but not for versionables
@@ -55,7 +60,10 @@ class VersionedCollector(Collector):
                     #     self.versionable_pre_delete(obj, timestamp)
                     # else:
                     signals.pre_delete.send(
-                        sender=model, instance=obj, using=self.using
+                        sender=model, 
+                        instance=obj, 
+                        using=self.using,
+                        origin=self.origin,
                     )
 
             # do not do fast deletes
@@ -64,17 +72,19 @@ class VersionedCollector(Collector):
                                    "they are not safe for Versionables")
 
             # update fields
-            for model, instances_for_fieldvalues in self.field_updates.items():
-                id_map = {}
-                for (field, value), instances in \
-                        instances_for_fieldvalues.items():
+            for (field, value), instances_list in self.field_updates.items():
+                model = field.model
+                updates = []
+                objs = []
+                
+                for instances in instances_list:
                     if self.is_versionable(model):
                         # Do not set the foreign key to null, which can be the
                         # behaviour (depending on DB backend) for the default
                         # CASCADE on_delete method.
                         # In the case of a SET.. method, clone before
                         # changing the value (if it hasn't already been cloned)
-                        updated_instances = set()
+                        updated_instances = []
                         if not (isinstance(
                                     field,
                                     versions.fields.VersionedForeignKey) and
@@ -83,33 +93,39 @@ class VersionedCollector(Collector):
                                 # Create new clone only when version is currently active.
                                 if not instance.version_end_date:
                                     # Clone before updating
-                                    cloned = id_map.get(instance.pk, None)
-                                    if not cloned:
-                                        cloned = instance.clone(clone_rels=True)
-                                        if instance.status == versions.models.Versionable.STATUS_PUBLISHED:
-                                            cloned._published = True
-                                            cloned.parent = instance
-                                            cloned.save()
-                                    id_map[instance.pk] = cloned
-                                    updated_instances.add(cloned)
-                                    # TODO: instance should get updated with new
-                                    # values from clone ?
-                        instances_for_fieldvalues[
-                            (field, value)] = updated_instances
-
-                # Replace the instances with their clones in self.data, too
-                model_instances = self.data.get(model, {})
-                for index, instance in enumerate(model_instances):
-                    cloned = id_map.get(instance.pk)
-                    if cloned:
-                        self.data[model][index] = cloned
-
-                query = sql.UpdateQuery(model)
-                for (field, value), instances in \
-                        instances_for_fieldvalues.items():
-                    if instances:
-                        query.update_batch([obj.pk for obj in instances],
-                                           {field.name: value}, self.using)
+                                    cloned = instance.clone(clone_rels=True)
+                                    if instance.status == versions.models.Versionable.STATUS_PUBLISHED:
+                                        cloned._published = True
+                                        cloned.parent = instance
+                                        cloned.save()
+                                    updated_instances.append(cloned)
+                        
+                        if updated_instances:
+                            objs.extend(updated_instances)
+                    else:
+                        # Handle non-versionable models
+                        if (
+                            isinstance(instances, versions.models.models.QuerySet)
+                            and instances._result_cache is None
+                        ):
+                            updates.append(instances)
+                        else:
+                            objs.extend(instances)
+                
+                # Apply updates
+                if updates:
+                    from functools import reduce
+                    from operator import or_
+                    combined_updates = reduce(or_, updates)
+                    combined_updates.update(**{field.name: value})
+                    
+                if objs:
+                    query = sql.UpdateQuery(model)
+                    query.update_batch(
+                        list({obj.pk for obj in objs}), 
+                        {field.name: value}, 
+                        self.using
+                    )
 
             # reverse instance collections
             for instances in self.data.values():
@@ -118,27 +134,36 @@ class VersionedCollector(Collector):
             # delete instances
             for model, instances in self.data.items():
                 if self.is_versionable(model):
+                    count = 0
                     for instance in instances:
                         if not instance.version_end_date:
                             self.versionable_delete(instance, timestamp)
+                            count += 1
                             if not model._meta.auto_created:
                                 # By default, no signal is sent when deleting a
                                 # Versionable.
                                 self.versionable_post_delete(instance, timestamp)
+                    if count:
+                        deleted_counter[model._meta.label] += count
                 else:
                     query = sql.DeleteQuery(model)
                     pk_list = [obj.pk for obj in instances]
-                    query.delete_batch(pk_list, self.using)
+                    count = query.delete_batch(pk_list, self.using)
+                    if count:
+                        deleted_counter[model._meta.label] += count
 
                     if not model._meta.auto_created:
                         for obj in instances:
                             signals.post_delete.send(
-                                sender=model, instance=obj, using=self.using
+                                sender=model, 
+                                instance=obj, 
+                                using=self.using,
+                                origin=self.origin,
                             )
 
         # update collected instances
-        for model, instances_for_fieldvalues in self.field_updates.items():
-            for (field, value), instances in instances_for_fieldvalues.items():
+        for (field, value), instances_list in self.field_updates.items():
+            for instances in instances_list:
                 for obj in instances:
                     setattr(obj, field.attname, value)
 
@@ -152,22 +177,25 @@ class VersionedCollector(Collector):
                     setattr(instance, 'version_end_date', timestamp)
                 else:
                     setattr(instance, model._meta.pk.attname, None)
+        
+        return sum(deleted_counter.values()), dict(deleted_counter)
 
-    def related_objects(self, related, objs):
+    def related_objects(self, related_model, related_fields, objs):
         """
-        Gets a QuerySet of current objects related to ``objs`` via the
-        relation ``related``.
+        Get a QuerySet of the related model to objs via related fields.
         """
         from versions.models import Versionable
 
-        related_model = related.related_model
         if issubclass(related_model, Versionable):
             qs = related_model.objects.current
         else:
-            qs = related_model._base_manager.all()
-        return qs.using(self.using).filter(
-            **{"%s__in" % related.field.name: objs}
+            qs = related_model._base_manager
+        
+        predicate = query_utils.Q.create(
+            [(f"{related_field.name}__in", objs) for related_field in related_fields],
+            connector=query_utils.Q.OR,
         )
+        return qs.using(self.using).filter(predicate)
 
     def versionable_pre_delete(self, instance, timestamp):
         """

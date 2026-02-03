@@ -17,6 +17,7 @@ import datetime
 import uuid
 from collections import namedtuple
 
+from django.db.models.lookups import Lookup
 from django.core.exceptions import SuspiciousOperation, ObjectDoesNotExist, FieldDoesNotExist
 from django.db import models, router, transaction
 from django.db.models import Q, manager
@@ -25,8 +26,7 @@ from django.db.models.fields.related import ForeignKey
 from django.db.models.query import QuerySet, ModelIterable
 from django.db.models.sql.datastructures import Join
 from django.db.models.sql.query import Query
-from django.db.models.sql.where import WhereNode
-from django.utils.timezone import utc
+from django.db.models.sql.where import AND, WhereNode
 
 from versions.exceptions import DeletionOfNonCurrentVersionError
 from versions.settings import get_versioned_delete_collector_class, \
@@ -35,8 +35,16 @@ from versions.util import get_utc_now
 
 
 def get_utc_now():
-    return datetime.datetime.utcnow().replace()
-
+    """
+    Get current UTC time, respecting Django's USE_TZ setting.
+    Returns timezone-aware datetime if USE_TZ=True, naive datetime if USE_TZ=False.
+    """
+    from django.conf import settings
+    
+    if getattr(settings, 'USE_TZ', True):
+        return datetime.datetime.now(datetime.timezone.utc)
+    else:
+        return datetime.datetime.now()
 
 def validate_uuid(uuid_obj):
     """
@@ -108,8 +116,8 @@ class VersionedQuery(Query):
 
     def __init__(self, *args, **kwargs):
         from .fields import VersionedWhereNode
-        kwargs['where'] = VersionedWhereNode
         super(VersionedQuery, self).__init__(*args, **kwargs)
+        self.where = VersionedWhereNode()
         self.querytime = QueryTime(time=None, active=False)
 
     def clone(self, *args, **kwargs):
@@ -193,6 +201,23 @@ class VersionedQuery(Query):
         :param kwargs:
         :return: tuple
         """
+        updated_kwargs = copy.deepcopy(kwargs)
+        updated_kwargs['used_aliases'] = kwargs['can_reuse']
+        updated_kwargs.pop('can_reuse', None)
+        if isinstance(filter_expr, Q):
+            return self._add_q(
+                filter_expr,
+                **updated_kwargs
+            )
+        if hasattr(filter_expr, "resolve_expression"):
+            if not getattr(filter_expr, "conditional", False):
+                raise TypeError("Cannot filter against a non-conditional expression.")
+            condition = filter_expr.resolve_expression(
+                self, allow_joins=kwargs.get('allow_joins'), reuse=kwargs.get('reuse'), summarize=kwargs.get('summarize')
+            )
+            if not isinstance(condition, Lookup):
+                condition = self.build_lookup(["exact"], condition, True)
+            return WhereNode([condition], connector=AND), []
         lookup, value = filter_expr
         if self.querytime.active \
                 and isinstance(value, Versionable) and not value.is_latest:
@@ -355,7 +380,7 @@ class VersionedQuerySet(QuerySet):
         # Disable non-supported fields.
         del_query.query.select_for_update = False
         del_query.query.select_related = False
-        del_query.query.clear_ordering(force_empty=True)
+        del_query.query.clear_ordering(force=True)
 
         collector_class = get_versioned_delete_collector_class()
         collector = collector_class(using=del_query.db)

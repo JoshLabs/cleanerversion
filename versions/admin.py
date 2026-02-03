@@ -1,10 +1,11 @@
 from datetime import datetime
 
 from django import forms
-from django.conf.urls import url
+from django.urls import re_path
 from django.contrib import admin, messages
 from django.contrib.admin.checks import ModelAdminChecks
 from django.contrib.admin.options import get_content_type_for_model
+from django.templatetags.static import static
 from django.contrib.admin.utils import unquote
 from django.contrib.admin.widgets import AdminSplitDateTime
 from django.core.exceptions import PermissionDenied
@@ -12,11 +13,12 @@ from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.templatetags.static import static
-from django.utils.encoding import force_text
+from django.utils.encoding import force_str
 from django.utils.html import format_html
-from django.utils.http import urlquote
 from django.utils.text import capfirst
-from django.utils.translation import ugettext as _
+from django.utils.translation import gettext as _
+
+from versions.util import get_utc_now
 
 
 class DateTimeFilterForm(forms.Form):
@@ -76,8 +78,7 @@ class DateTimeFilter(admin.FieldListFilter):
     def queryset(self, request, queryset):
         fieldname = '%s_as_of' % self.field_path
         if self.form.is_valid() and fieldname in self.form.cleaned_data:
-            filter_params = self.form.cleaned_data.get(fieldname,
-                                                       datetime.utcnow())
+            filter_params = self.form.cleaned_data.get(fieldname, get_utc_now())
             return queryset.as_of(filter_params)
         else:
             return queryset
@@ -198,9 +199,9 @@ class VersionedAdmin(admin.ModelAdmin):
 
         opts = self.model._meta
         msg_dict = {
-            'name': force_text(opts.verbose_name),
+            'name': force_str(opts.verbose_name),
             'obj': format_html('<a href="{}">{}</a>',
-                               urlquote(request.path), obj),
+                               request.path, obj),
         }
 
         msg = format_html(_('The {name} "{obj}" was restored successfully.'),
@@ -279,10 +280,10 @@ class VersionedAdmin(admin.ModelAdmin):
         ctx = self.admin_site.each_context(request)
 
         context = dict(ctx,
-                       title=('Change history: %s') % force_text(obj),
+                       title=('Change history: %s') % force_str(obj),
                        action_list=action_list,
                        module_name=capfirst(
-                           force_text(opts.verbose_name_plural)),
+                           force_str(opts.verbose_name_plural)),
                        object=obj,
                        opts=opts,
                        preserved_filters=self.get_preserved_filters(request),
@@ -298,10 +299,10 @@ class VersionedAdmin(admin.ModelAdmin):
         """
         Appends the custom will_not_clone url to the admin site
         """
-        not_clone_url = [url(r'^(.+)/will_not_clone/$',
+        not_clone_url = [re_path(r'^(.+)/will_not_clone/$',
                              admin.site.admin_view(self.will_not_clone))]
         restore_url = [
-            url(r'^(.+)/restore/$', admin.site.admin_view(self.restore))]
+            re_path(r'^(.+)/restore/$', admin.site.admin_view(self.restore))]
         return not_clone_url + restore_url + super(VersionedAdmin,
                                                    self).get_urls()
 
